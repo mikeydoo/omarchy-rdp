@@ -11,19 +11,39 @@
 # turns the monitors off with Hyprland's own dpms; it exits with the login screen, and a
 # new login screen gets a new one. Nothing of Omarchy's login screen is changed.
 #
-# GREETER_BLANK_TIMEOUT: seconds without input before the monitors go off (default 300).
+# The timeout (seconds without input before the monitors go off, default 300) is TIMEOUT=
+# in /etc/omarchy-rdp/greeter-blank.conf. install.sh gives that file to the plugin's user,
+# so the panel can change it without a password. It's read every few seconds, and only a
+# whole number of seconds from 30 to 86400 is taken from it.
+#
+# For the panel (omarchy-rdp-ctl status), in /run/omarchy-rdp-greeter-blank/:
+#   state     "watching" (no login screen), or "greeter <user>" (hypridle running in it)
+#   monitors  "off <epoch>" while hypridle has them off, else "on" (hypridle writes it)
 set -u
 
-TIMEOUT=${GREETER_BLANK_TIMEOUT:-300}
-[[ $TIMEOUT =~ ^[0-9]+$ ]] && ((TIMEOUT > 0)) || TIMEOUT=300
+SETTINGS=/etc/omarchy-rdp/greeter-blank.conf
 DIR=/run/omarchy-rdp-greeter-blank
 CONF=$DIR/hypridle.conf
+STATE=$DIR/state
+MONITORS=$DIR/monitors
 
 log() { echo "$*"; }
 
-mkdir -p "$DIR"
-chmod 755 "$DIR"
-cat >"$CONF" <<EOF
+read_timeout() {
+  local t
+  t=$(sed -n 's/^[[:space:]]*TIMEOUT[[:space:]]*=[[:space:]]*\([0-9]\{1,6\}\)[[:space:]]*$/\1/p' \
+    "$SETTINGS" 2>/dev/null | tail -n 1)
+  if [[ -n $t ]] && ((10#$t >= 30 && 10#$t <= 86400)); then
+    echo $((10#$t))
+  else
+    echo 300
+  fi
+}
+
+# hypridle's config. hypridle runs as the greeter account, which owns $MONITORS, so its
+# timeout and resume commands record the monitors' state there.
+write_conf() {
+  cat >"$CONF" <<CONF
 # Written by omarchy-rdp-greeter-blank. The login screen has no D-Bus session to inhibit idle.
 general {
     ignore_dbus_inhibit = true
@@ -31,13 +51,15 @@ general {
 }
 listener {
     timeout = $TIMEOUT
-    on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'
-    on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'
+    on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'; echo "off \$(date +%s)" > $MONITORS
+    on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'; echo on > $MONITORS
 }
-EOF
-chmod 644 "$CONF"
+CONF
+  chmod 644 "$CONF"
+}
 
 # "<uid> <user>" of the active greeter session on seat0, if the login screen is up.
+# (loginctl prints properties in its own order, not the order asked for.)
 greeter_session() {
   local s key val class active seat uid user
   for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
@@ -63,11 +85,29 @@ stop_idle() {
     wait "$pid" 2>/dev/null
   fi
   pid='' sig=''
+  echo on >"$MONITORS"
 }
-trap 'stop_idle; exit 0' TERM INT
+
+mkdir -p "$DIR"
+chmod 755 "$DIR"
+echo watching >"$STATE"
+echo on >"$MONITORS"
+chmod 644 "$STATE" "$MONITORS"
+TIMEOUT=$(read_timeout)
+write_conf
+trap 'stop_idle; echo watching >"$STATE"; exit 0' TERM INT
 
 log "watching for the login screen (monitors off after ${TIMEOUT}s without input)"
 while :; do
+  # A new timeout from the panel: rewrite hypridle's config and start it again.
+  t=$(read_timeout)
+  if [[ $t != "$TIMEOUT" ]]; then
+    TIMEOUT=$t
+    write_conf
+    log "timeout now ${TIMEOUT}s"
+    [[ -n $pid ]] && stop_idle
+  fi
+
   if read -r uid user < <(greeter_session); then
     runtime=/run/user/$uid
     # The login screen's Hyprland: its instance signature and Wayland socket.
@@ -77,15 +117,19 @@ while :; do
     if [[ -n ${new_sig:-} && -n ${wl:-} ]]; then
       if [[ $new_sig != "$sig" ]] || ! kill -0 "$pid" 2>/dev/null; then
         stop_idle
+        chown "$user" "$MONITORS"
         runuser -u "$user" -- env -i PATH=/usr/local/bin:/usr/bin XDG_RUNTIME_DIR="$runtime" \
           WAYLAND_DISPLAY="$wl" HYPRLAND_INSTANCE_SIGNATURE="$new_sig" \
           hypridle -c "$CONF" >/dev/null 2>&1 &
         pid=$! sig=$new_sig
+        echo "greeter $user" >"$STATE"
         log "login screen up ($user, $new_sig): hypridle started"
       fi
     fi
   elif [[ -n $pid ]]; then
     stop_idle
+    chown root "$MONITORS"
+    echo watching >"$STATE"
     log "login screen gone: hypridle stopped"
   fi
   sleep 3

@@ -4,8 +4,6 @@ Documentation=https://github.com/mikeydoo/omarchy-rdp
 After=systemd-logind.service
 
 [Service]
-# Seconds without input at the login screen before the monitors go off.
-Environment=GREETER_BLANK_TIMEOUT=300
 ExecStart=/usr/local/lib/omarchy-rdp/omarchy-rdp-greeter-blank
 Restart=on-failure
 RestartSec=5

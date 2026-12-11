@@ -15,6 +15,9 @@ from a shell.
   omarchy-rdp-ctl logout-remote       log out the remote session (closes its windows)
   omarchy-rdp-ctl logout-desk         log out the desk session (from the remote session)
   omarchy-rdp-ctl lock-once           lock this remote session, once per start of it
+  omarchy-rdp-ctl greeter-blank timeout <seconds>
+                                      desk monitors off after this long unused at the
+                                      login screen (30-86400; no password needed)
 """
 import json
 import os
@@ -33,6 +36,12 @@ HEADLESS = os.path.join(HOME, ".local/share/hyprland-headless")
 CONF = os.path.join(HOME, ".config/hypr-rdp")
 UNITS = ["hyprland-remote.service", "hypr-rdp-remote.service", "rdp-gate.service"]
 HYPR_RDP_MIN = "0.1.8"
+# The system service that turns the desk monitors off at the login screen; its settings
+# file (owned by the plugin's user) and the state it writes for us.
+BLANK_UNIT = "omarchy-rdp-greeter-blank.service"
+BLANK_CONF = "/etc/omarchy-rdp/greeter-blank.conf"
+BLANK_RUN = "/run/omarchy-rdp-greeter-blank"
+BLANK_DEFAULT = 300
 # Login history, written by on-connect.sh (RDP logins, after authentication) and
 # rdp-gate.py (desk logins): "<epoch>\t<rdp|desk>\t<client address>" per line.
 LOGINS = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"),
@@ -220,12 +229,11 @@ def status():
         en = is_enabled(u)
         check(f"enabled-{u}", en, f"{u} enabled" if en else f"{u} is not enabled", fix="install")
     # The system service that turns the desk monitors off at the login screen.
-    blank = "omarchy-rdp-greeter-blank.service"
-    blank_on = run("systemctl", "is-enabled", blank)[1] == "enabled" and \
-        run("systemctl", "is-active", blank)[1] == "active" and bool(shutil.which("hypridle"))
+    blank = greeter_blank()
+    blank_on = blank["enabled"] and blank["active"] and blank["hypridle"] and blank["editable"]
     check("greeter-blank", blank_on,
           "Desk monitors turn off at the login screen when unused" if blank_on else
-          f"{blank} is not running (or hypridle is missing): the desk monitors stay on at the login screen",
+          f"{BLANK_UNIT} isn't set up or running: the desk monitors stay on at the login screen",
           severity="warning", fix="install")
     failed_unit = run("systemctl", "--user", "is-failed", "hyprland-remote.service")[1] == "failed"
     check("remote-running", not failed_unit, "Remote session not in a failed state" if not failed_unit else
@@ -268,8 +276,59 @@ def status():
         "isGitCheckout": os.path.isdir(os.path.join(KIT, ".git")),
         "checks": checks,
         "logins": recent_logins(),
+        "greeterBlank": blank,
         "time": int(time.time()),
     }
+
+
+def blank_timeout():
+    """The login-screen timeout in seconds, as the service reads it."""
+    for line in reversed(read(BLANK_CONF).splitlines()):
+        m = re.fullmatch(r"\s*TIMEOUT\s*=\s*([0-9]{1,6})\s*", line)
+        if m:
+            t = int(m.group(1))
+            return t if 30 <= t <= 86400 else BLANK_DEFAULT
+    return BLANK_DEFAULT
+
+
+def greeter_blank():
+    """The login-screen monitor service: installed, running, its timeout, and whether the
+    login screen is up and the monitors are off (from the state the service writes)."""
+    installed = os.path.exists("/etc/systemd/system/" + BLANK_UNIT)
+    active = run("systemctl", "is-active", BLANK_UNIT)[1] == "active"
+    state = read(os.path.join(BLANK_RUN, "state")) if active else ""
+    monitors = read(os.path.join(BLANK_RUN, "monitors")).split() if active else []
+    off_since = int(monitors[1]) if len(monitors) == 2 and monitors[0] == "off" and monitors[1].isdigit() else None
+    return {
+        "installed": installed,
+        "enabled": run("systemctl", "is-enabled", BLANK_UNIT)[1] == "enabled",
+        "active": active,
+        "hypridle": bool(shutil.which("hypridle")),
+        "timeout": blank_timeout(),
+        "editable": os.access(BLANK_CONF, os.W_OK),
+        "loginScreen": state.startswith("greeter"),
+        "monitorsOff": off_since is not None,
+        "offSince": off_since,
+    }
+
+
+def set_blank_timeout(value):
+    try:
+        t = int(value)
+    except (TypeError, ValueError):
+        t = -1
+    if not 30 <= t <= 86400:
+        print("timeout: a whole number of seconds from 30 to 86400", file=sys.stderr)
+        return 1
+    if not os.access(BLANK_CONF, os.W_OK):
+        print(f"{BLANK_CONF} isn't writable: run Repair (install.sh) first", file=sys.stderr)
+        return 1
+    lines = [l for l in read(BLANK_CONF).splitlines() if not re.match(r"\s*TIMEOUT\s*=", l)]
+    lines.append(f"TIMEOUT={t}")
+    # In place: the directory is root's, the file is ours.
+    with open(BLANK_CONF, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return 0
 
 
 def systemctl(*args):
@@ -324,6 +383,8 @@ def main(argv):
         return systemctl("stop", "hyprland-remote.service")
     if cmd == "logout-desk":
         return subprocess.call([os.path.join(CONF, "ask-close-other.sh"), "desk", "--now"])
+    if cmd == "greeter-blank" and args[:1] == ["timeout"] and len(args) == 2:
+        return set_blank_timeout(args[1])
     if cmd == "lock-once":
         if session_kind() != "remote":
             print("not in the remote session", file=sys.stderr)

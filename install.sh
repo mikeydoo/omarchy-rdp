@@ -25,6 +25,8 @@ OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
 # The system service that turns the desk monitors off at the login screen (system/).
 BLANK_UNIT=omarchy-rdp-greeter-blank.service
 BLANK_BIN=/usr/local/lib/omarchy-rdp/omarchy-rdp-greeter-blank
+# Its timeout, owned by you so the panel can change it without a password.
+BLANK_CONF=/etc/omarchy-rdp/greeter-blank.conf
 
 # --- output ----------------------------------------------------------------------------
 if [[ -t 1 ]]; then
@@ -113,7 +115,7 @@ This removes the RDP remote session:
   - removes $HEADLESS (launcher, patched libaquamarine)
   - removes ~/.config/hypr-rdp (config.toml is backed up first)
   - removes the UFW rule(s) for port 3389
-  - stops and removes $BLANK_UNIT (desk monitors off at the login screen)
+  - stops and removes $BLANK_UNIT and $BLANK_CONF (desk monitors off at the login screen)
 It leaves the hypr-rdp package and lingering alone (commands to remove them are printed).
 EOF
   answer=y
@@ -143,7 +145,8 @@ EOF
   section "Login screen monitors"
   if [[ -e /etc/systemd/system/$BLANK_UNIT || -e $BLANK_BIN ]]; then
     sudo systemctl disable --now "$BLANK_UNIT" 2>/dev/null || true
-    sudo rm -f "/etc/systemd/system/$BLANK_UNIT" "$BLANK_BIN"
+    sudo rm -f "/etc/systemd/system/$BLANK_UNIT" "$BLANK_BIN" "$BLANK_CONF"
+    sudo rmdir --ignore-fail-on-non-empty "$(dirname "$BLANK_CONF")" 2>/dev/null || true
     sudo rmdir --ignore-fail-on-non-empty "$(dirname "$BLANK_BIN")" 2>/dev/null || true
     sudo systemctl daemon-reload
     ok "stopped and removed $BLANK_UNIT"
@@ -395,9 +398,16 @@ if ! cmp -s "$KIT/system/$BLANK_UNIT" "/etc/systemd/system/$BLANK_UNIT"; then
   sudo systemctl daemon-reload
   blank_changed=1
 fi
+if [[ ! -f $BLANK_CONF ]]; then
+  printf '# Seconds without input at the login screen before the desk monitors go off\n# (30-86400). Set from the Omarchy RDP panel; read by %s.\nTIMEOUT=300\n' \
+    "$BLANK_UNIT" | sudo install -Dm644 -o "$USER" -g "$(id -gn)" /dev/stdin "$BLANK_CONF"
+  ok "created $BLANK_CONF (5 minutes; change it in the panel)"
+elif [[ $(stat -c %U "$BLANK_CONF") != "$USER" ]]; then
+  sudo chown "$USER:$(id -gn)" "$BLANK_CONF"
+fi
 if ! systemctl is-enabled --quiet "$BLANK_UNIT" 2>/dev/null; then
   sudo systemctl enable --now --quiet "$BLANK_UNIT"
-  ok "$BLANK_UNIT enabled: monitors off after 5 min unused at the login screen"
+  ok "$BLANK_UNIT enabled: desk monitors off when unused at the login screen"
 elif ((blank_changed)); then
   sudo systemctl restart "$BLANK_UNIT"
   ok "$BLANK_UNIT updated and restarted"

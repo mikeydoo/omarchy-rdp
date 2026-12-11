@@ -115,6 +115,24 @@ Panel {
 
   readonly property var logins: st && Array.isArray(st.logins) ? st.logins : []
 
+  // The login-screen monitor service (omarchy-rdp-ctl status: greeterBlank).
+  readonly property var blank: st && st.greeterBlank ? st.greeterBlank : null
+  readonly property var timeoutChoices: [1, 2, 5, 10, 15, 30]
+
+  function minutesText(seconds) {
+    var m = seconds / 60
+    return strings.t("monitors.minutes").arg(m === Math.round(m) ? m : m.toFixed(1))
+  }
+
+  function monitorsCaption() {
+    var b = blank
+    if (!b) return ""
+    if (!b.active || !b.hypridle) return strings.t("monitors.notRunning")
+    if (!b.loginScreen) return strings.t("monitors.signedIn")
+    if (b.monitorsOff) return strings.t("monitors.loginScreenOff").arg(Qt.formatTime(new Date(b.offSince * 1000), "HH:mm"))
+    return strings.t("monitors.loginScreenOn").arg(minutesText(b.timeout))
+  }
+
   // "Today 11:57", "Yesterday 18:02", "Mon 16 Nov 09:30".
   function whenText(epoch) {
     var d = new Date(epoch * 1000)
@@ -476,6 +494,59 @@ Panel {
               caption: strings.t("restart.caption")
               hint: svc.busy === "restart-remote" ? strings.t("working") : ""
               onActivated: root.confirmThen("restart", function() { svc.run("restart-remote", ["restart-remote"]) })
+            }
+          }
+
+          // --- desk monitors: off at the login screen (omarchy-rdp-greeter-blank.service) ------
+          PanelSeparator {
+            visible: root.isSetUp && !!root.blank && root.blank.installed
+            foreground: root.foreground
+          }
+
+          Column {
+            visible: root.isSetUp && !!root.blank && root.blank.installed
+            width: parent.width
+            spacing: Style.space(6)
+
+            PanelSectionHeader {
+              text: strings.t("section.monitors")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+            }
+
+            ActionRow {
+              glyph: root.blank && root.blank.monitorsOff ? "󰶐" : "󰍹"
+              glyphColor: root.blank && root.blank.active ? root.foreground : root.urgent
+              label: strings.t("monitors.label").arg(root.minutesText(root.blank ? root.blank.timeout : 300))
+              caption: root.monitorsCaption()
+              captionColor: root.blank && root.blank.active ? root.dim : root.urgent
+              interactive: false
+            }
+
+            ButtonGroup {
+              visible: !!root.blank && root.blank.editable
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(10)
+              focusable: false
+              options: root.timeoutChoices.map(function(m) {
+                return { value: String(m * 60), label: strings.t("monitors.minutes").arg(m) }
+              })
+              value: root.blank ? String(root.blank.timeout) : ""
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              fontSize: Style.font.bodySmall
+              onChanged: function(v) { svc.run("timeout", ["greeter-blank", "timeout", v]) }
+            }
+
+            Text {
+              visible: !!root.blank && !root.blank.editable
+              textFormat: Text.PlainText
+              width: parent.width
+              leftPadding: Style.space(10)
+              text: strings.t("monitors.notEditable")
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
             }
           }
 

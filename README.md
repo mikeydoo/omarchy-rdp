@@ -108,7 +108,7 @@ itself and its bar entry, which `omarchy plugin add` manages).
 | launcher, patched libaquamarine, `uwsm`/`uwsm-app` stand-ins | `~/.local/share/hyprland-headless/` |
 | scripts, `config.toml`, `hyprland-remote.lua` | `~/.config/hypr-rdp/` |
 | `hyprland-remote`, `hypr-rdp-remote`, `rdp-gate` | `~/.config/systemd/user/` |
-| `omarchy-rdp-greeter-blank.service` (desk monitors off at the login screen) | `/etc/systemd/system/`, `/usr/local/lib/omarchy-rdp/` |
+| `omarchy-rdp-greeter-blank.service` (desk monitors off at the login screen) and its timeout | `/etc/systemd/system/`, `/usr/local/lib/omarchy-rdp/`, `/etc/omarchy-rdp/` |
 | lingering | `loginctl enable-linger` |
 | TCP 3389 from your LAN only (comment `omarchy-rdp`) | UFW |
 
@@ -122,8 +122,11 @@ which never turns the monitors off. `omarchy-rdp-greeter-blank.service`, a syste
 that starts at boot, turns them off after 5 minutes without input there and back on at any
 key or mouse movement. It waits for logind's login-screen session on seat0 and runs
 `hypridle` inside that screen's Hyprland, as the login screen's own account; nothing of
-Omarchy's login screen is changed. Change the time with `GREETER_BLANK_TIMEOUT` (seconds) in
-a drop-in: `sudo systemctl edit omarchy-rdp-greeter-blank`. Logs:
+Omarchy's login screen is changed. The panel's **Desk monitors** section shows whether
+the login screen is up and since when the monitors are off, and sets the time (1 to 30
+minutes) without a password: it's `TIMEOUT=` (seconds) in
+`/etc/omarchy-rdp/greeter-blank.conf`, which the installer gives to you, or
+`omarchy-rdp-ctl greeter-blank timeout <seconds>`. Logs:
 `journalctl -u omarchy-rdp-greeter-blank`.
 
 Once someone is logged in at the desk, Omarchy's own idle settings apply as usual.

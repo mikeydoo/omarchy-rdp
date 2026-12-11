@@ -79,11 +79,11 @@ fi
 if [ "$CHOICE" = logout ]; then
     case "$1" in
     remote) systemctl --user stop hyprland-remote.service ;;   # next RDP login starts a fresh one
-    desk)   # console returns to SDDM's login screen
+    desk)   # console returns to the login screen (greetd)
         # The way Omarchy's own Log Out does it (`uwsm stop`), on the desk's session bus
         # (the remote session has its own). Killing the session with loginctl instead
-        # takes SDDM's helper with it: SDDM treats that as a crash, starts no greeter,
-        # and the console is left with no display.
+        # can take the display manager's helper with it (SDDM, Omarchy 4.5 and older,
+        # then started no greeter and left the console with no display).
         S=$(desk_session)
         DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" /usr/bin/uwsm stop \
             || loginctl terminate-session "$S"

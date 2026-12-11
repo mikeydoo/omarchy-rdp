@@ -31,7 +31,8 @@ RENDER_NODE=${AQ_HEADLESS_RENDER_NODE:-$(ls /dev/dri/renderD* 2>/dev/null | head
 # - LIBSEAT_BACKEND=none (no such backend): libseat fails, so aquamarine never opens a
 #   seat or the GPU's display (card) device and runs headless only. Otherwise, at boot,
 #   the remote session can start before the desk and take seat0 through logind; the desk's
-#   Hyprland then crashes (CBackend::create() failed) and SDDM falls back to its greeter.
+#   Hyprland then crashes (CBackend::create() failed) and the desk falls back to the login
+#   screen.
 # - AQ_HEADLESS_RENDER_NODE: enables the patch; hyprland-remote.lua also uses it to
 #   recognise the remote session.
 # - start-hyprland: Hyprland's own launcher (a watchdog); started directly, Hyprland shows

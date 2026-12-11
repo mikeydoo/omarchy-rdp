@@ -219,6 +219,14 @@ def status():
     for u in ("hyprland-remote.service", "hypr-rdp-remote.service"):
         en = is_enabled(u)
         check(f"enabled-{u}", en, f"{u} enabled" if en else f"{u} is not enabled", fix="install")
+    # The system service that turns the desk monitors off at the login screen.
+    blank = "omarchy-rdp-greeter-blank.service"
+    blank_on = run("systemctl", "is-enabled", blank)[1] == "enabled" and \
+        run("systemctl", "is-active", blank)[1] == "active" and bool(shutil.which("hypridle"))
+    check("greeter-blank", blank_on,
+          "Desk monitors turn off at the login screen when unused" if blank_on else
+          f"{blank} is not running (or hypridle is missing): the desk monitors stay on at the login screen",
+          severity="warning", fix="install")
     failed_unit = run("systemctl", "--user", "is-failed", "hyprland-remote.service")[1] == "failed"
     check("remote-running", not failed_unit, "Remote session not in a failed state" if not failed_unit else
           "The remote session failed to start (journalctl --user -u hyprland-remote)", fix="restart-remote")

@@ -9,9 +9,9 @@
 #   ./install.sh --uninstall      remove everything this script added (asks first;
 #                                 --yes to skip asking)
 #
-# Runs as you; uses sudo only for packages, lingering and the firewall. Nothing stock is
-# edited: no files in /usr/share/omarchy, ~/.config/hypr, ~/.config/omarchy or
-# /etc/sddm.conf.d are changed. The one exception is the Station plugin, if installed:
+# Runs as you; uses sudo only for packages, lingering, the firewall and the login-screen
+# monitor service. Nothing stock is edited: no files in /usr/share/omarchy, ~/.config/hypr,
+# ~/.config/omarchy or /etc/greetd are changed. The one exception is the Station plugin, if installed:
 # patched so it stays out of the remote session (see 2.7b). Safe to re-run.
 set -euo pipefail
 
@@ -22,6 +22,9 @@ BACKUP_DIR=$HOME/.local/state/omarchy-rdp/backup-$(date +%Y%m%d-%H%M%S)
 HYPR_RDP_MIN=0.1.8 # first release that sizes its screen to the client with Lua config
 UFW_COMMENT=omarchy-rdp
 OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
+# The system service that turns the desk monitors off at the login screen (system/).
+BLANK_UNIT=omarchy-rdp-greeter-blank.service
+BLANK_BIN=/usr/local/lib/omarchy-rdp/omarchy-rdp-greeter-blank
 
 # --- output ----------------------------------------------------------------------------
 if [[ -t 1 ]]; then
@@ -110,6 +113,7 @@ This removes the RDP remote session:
   - removes $HEADLESS (launcher, patched libaquamarine)
   - removes ~/.config/hypr-rdp (config.toml is backed up first)
   - removes the UFW rule(s) for port 3389
+  - stops and removes $BLANK_UNIT (desk monitors off at the login screen)
 It leaves the hypr-rdp package and lingering alone (commands to remove them are printed).
 EOF
   answer=y
@@ -135,6 +139,17 @@ EOF
   rm -rf "$HEADLESS" "$HOME/.config/hypr-rdp"
   ok "removed $HEADLESS and ~/.config/hypr-rdp"
   rm -rf "${XDG_RUNTIME_DIR:-/run/user/$UID}/rdp-sessions"
+
+  section "Login screen monitors"
+  if [[ -e /etc/systemd/system/$BLANK_UNIT || -e $BLANK_BIN ]]; then
+    sudo systemctl disable --now "$BLANK_UNIT" 2>/dev/null || true
+    sudo rm -f "/etc/systemd/system/$BLANK_UNIT" "$BLANK_BIN"
+    sudo rmdir --ignore-fail-on-non-empty "$(dirname "$BLANK_BIN")" 2>/dev/null || true
+    sudo systemctl daemon-reload
+    ok "stopped and removed $BLANK_UNIT"
+  else
+    skip "$BLANK_UNIT was not installed"
+  fi
 
   section "Firewall"
   if ufw_active; then
@@ -178,7 +193,8 @@ ok "Omarchy $(omarchy version 2>/dev/null || echo '?'), render node $RENDER_NODE
 
 # --- 2.2 packages --------------------------------------------------------------------------
 section "Packages"
-build_tools=(cmake hyprwayland-scanner)
+# hypridle: the login-screen monitor service runs it inside the login screen
+build_tools=(cmake hyprwayland-scanner hypridle)
 missing=()
 for p in "${build_tools[@]}"; do pacman -Qq "$p" &>/dev/null || missing+=("$p"); done
 if ((${#missing[@]})); then
@@ -186,7 +202,7 @@ if ((${#missing[@]})); then
   omarchy pkg add "${missing[@]}" || die "couldn't install ${missing[*]}"
   ok "installed ${missing[*]}"
 else
-  skip "build tools already installed"
+  skip "build tools and hypridle already installed"
 fi
 
 rdp_ver=$(pacman -Q hypr-rdp 2>/dev/null | awk '{print $2}' || true)
@@ -338,9 +354,9 @@ fi
 section "Checks"
 [[ -f /etc/pam.d/hypr-rdp ]] && skip "PAM config for password login present" ||
   warn "/etc/pam.d/hypr-rdp is missing (shipped by the hypr-rdp package): RDP password login won't work"
-if grep -qs '^User=' /etc/sddm.conf.d/*.conf; then
-  info "SDDM logs the desk in automatically. That's fine: only unlocking the desk cuts RDP,"
-  info "so a reboot only drops an RDP client that's connected while it boots."
+if grep -qs '^\[initial_session\]' /etc/greetd/config.toml; then
+  info "The login screen signs the desk in automatically. That's fine: only unlocking the desk"
+  info "cuts RDP, so a reboot only drops an RDP client that's connected while it boots."
 fi
 
 # --- 2.9 enable and start --------------------------------------------------------------------
@@ -364,6 +380,29 @@ elif systemctl --user is-active --quiet hyprland-remote.service &&
 else
   systemctl --user start "${UNITS[@]}"
   ok "remote session and RDP gate started"
+fi
+
+# --- 2.9b login-screen monitors ----------------------------------------------------------------
+# A system service, so it works from a straight boot with nobody logged in at the desk.
+section "Login screen monitors"
+blank_changed=0
+if ! cmp -s "$KIT/system/omarchy-rdp-greeter-blank" "$BLANK_BIN"; then
+  sudo install -Dm755 "$KIT/system/omarchy-rdp-greeter-blank" "$BLANK_BIN"
+  blank_changed=1
+fi
+if ! cmp -s "$KIT/system/$BLANK_UNIT" "/etc/systemd/system/$BLANK_UNIT"; then
+  sudo install -Dm644 "$KIT/system/$BLANK_UNIT" "/etc/systemd/system/$BLANK_UNIT"
+  sudo systemctl daemon-reload
+  blank_changed=1
+fi
+if ! systemctl is-enabled --quiet "$BLANK_UNIT" 2>/dev/null; then
+  sudo systemctl enable --now --quiet "$BLANK_UNIT"
+  ok "$BLANK_UNIT enabled: monitors off after 5 min unused at the login screen"
+elif ((blank_changed)); then
+  sudo systemctl restart "$BLANK_UNIT"
+  ok "$BLANK_UNIT updated and restarted"
+else
+  skip "$BLANK_UNIT up to date and enabled"
 fi
 
 # --- 2.10 summary ----------------------------------------------------------------------------

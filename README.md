@@ -99,20 +99,34 @@ RDP client ──► :3389  rdp-gate.py   (rdp-gate.service, always listening; n
 ## What it adds to the system
 
 Stock Omarchy is left as it is: nothing in `/usr/share/omarchy`, `~/.config/hypr`, your
-`~/.config/omarchy` settings or SDDM is changed (besides the plugin itself and its bar
-entry, which `omarchy plugin add` manages).
+`~/.config/omarchy` settings or the login screen (greetd) is changed (besides the plugin
+itself and its bar entry, which `omarchy plugin add` manages).
 
 | Added | Where |
 |---|---|
-| `hypr-rdp` (AUR), `cmake`, `hyprwayland-scanner` | packages |
+| `hypr-rdp` (AUR), `cmake`, `hyprwayland-scanner`, `hypridle` | packages |
 | launcher, patched libaquamarine, `uwsm`/`uwsm-app` stand-ins | `~/.local/share/hyprland-headless/` |
 | scripts, `config.toml`, `hyprland-remote.lua` | `~/.config/hypr-rdp/` |
 | `hyprland-remote`, `hypr-rdp-remote`, `rdp-gate` | `~/.config/systemd/user/` |
+| `omarchy-rdp-greeter-blank.service` (desk monitors off at the login screen) | `/etc/systemd/system/`, `/usr/local/lib/omarchy-rdp/` |
 | lingering | `loginctl enable-linger` |
 | TCP 3389 from your LAN only (comment `omarchy-rdp`) | UFW |
 
 Replaced files are backed up to `~/.local/state/omarchy-rdp/backup-<date>/`.
 `config.toml` is only installed when missing, so your edits stay.
+
+## Desk monitors at the login screen
+
+From a straight boot nobody is logged in at the desk, so it shows Omarchy's login screen,
+which never turns the monitors off. `omarchy-rdp-greeter-blank.service`, a system service
+that starts at boot, turns them off after 5 minutes without input there and back on at any
+key or mouse movement. It waits for logind's login-screen session on seat0 and runs
+`hypridle` inside that screen's Hyprland, as the login screen's own account; nothing of
+Omarchy's login screen is changed. Change the time with `GREETER_BLANK_TIMEOUT` (seconds) in
+a drop-in: `sudo systemctl edit omarchy-rdp-greeter-blank`. Logs:
+`journalctl -u omarchy-rdp-greeter-blank`.
+
+Once someone is logged in at the desk, Omarchy's own idle settings apply as usual.
 
 ## Requirements and hardware notes
 

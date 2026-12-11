@@ -1,0 +1,92 @@
+#!/bin/bash
+# omarchy-rdp-greeter-blank: turns the desk monitors off at the login screen after a few
+# minutes without input, and back on at any key or mouse movement. For a desk nobody sits
+# at while the machine is used over RDP: from a straight boot the desk shows the login
+# screen, which Omarchy never blanks.
+#
+# Runs as root (omarchy-rdp-greeter-blank.service, from boot). The login screen is a
+# Hyprland running under the greeter account (greetd's "greeter"; SDDM's "sddm" works the
+# same way), which other users can't reach. So this waits for logind's greeter session on
+# seat0, finds that Hyprland, and runs hypridle in it as the greeter account. hypridle
+# turns the monitors off with Hyprland's own dpms; it exits with the login screen, and a
+# new login screen gets a new one. Nothing of Omarchy's login screen is changed.
+#
+# GREETER_BLANK_TIMEOUT: seconds without input before the monitors go off (default 300).
+set -u
+
+TIMEOUT=${GREETER_BLANK_TIMEOUT:-300}
+[[ $TIMEOUT =~ ^[0-9]+$ ]] && ((TIMEOUT > 0)) || TIMEOUT=300
+DIR=/run/omarchy-rdp-greeter-blank
+CONF=$DIR/hypridle.conf
+
+log() { echo "$*"; }
+
+mkdir -p "$DIR"
+chmod 755 "$DIR"
+cat >"$CONF" <<EOF
+# Written by omarchy-rdp-greeter-blank. The login screen has no D-Bus session to inhibit idle.
+general {
+    ignore_dbus_inhibit = true
+    ignore_systemd_inhibit = true
+}
+listener {
+    timeout = $TIMEOUT
+    on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })'
+    on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = "enable" })'
+}
+EOF
+chmod 644 "$CONF"
+
+# "<uid> <user>" of the active greeter session on seat0, if the login screen is up.
+greeter_session() {
+  local s key val class active seat uid user
+  for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+    class='' active='' seat='' uid='' user=''
+    while IFS='=' read -r key val; do
+      case $key in
+        Class) class=$val ;; Active) active=$val ;; Seat) seat=$val ;;
+        User) uid=$val ;; Name) user=$val ;;
+      esac
+    done < <(loginctl show-session "$s" -p Class -p Active -p Seat -p User -p Name 2>/dev/null)
+    if [[ $class == greeter && $active == yes && $seat == seat0 && -n $uid ]]; then
+      echo "$uid $user"
+      return 0
+    fi
+  done
+  return 1
+}
+
+pid='' sig=''
+stop_idle() {
+  if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+  fi
+  pid='' sig=''
+}
+trap 'stop_idle; exit 0' TERM INT
+
+log "watching for the login screen (monitors off after ${TIMEOUT}s without input)"
+while :; do
+  if read -r uid user < <(greeter_session); then
+    runtime=/run/user/$uid
+    # The login screen's Hyprland: its instance signature and Wayland socket.
+    inst=$(runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" hyprctl instances -j 2>/dev/null |
+      jq -r 'first(.[] | select(.wl_socket != null)) | "\(.instance) \(.wl_socket)"' 2>/dev/null)
+    read -r new_sig wl <<<"$inst"
+    if [[ -n ${new_sig:-} && -n ${wl:-} ]]; then
+      if [[ $new_sig != "$sig" ]] || ! kill -0 "$pid" 2>/dev/null; then
+        stop_idle
+        runuser -u "$user" -- env -i PATH=/usr/local/bin:/usr/bin XDG_RUNTIME_DIR="$runtime" \
+          WAYLAND_DISPLAY="$wl" HYPRLAND_INSTANCE_SIGNATURE="$new_sig" \
+          hypridle -c "$CONF" >/dev/null 2>&1 &
+        pid=$! sig=$new_sig
+        log "login screen up ($user, $new_sig): hypridle started"
+      fi
+    fi
+  elif [[ -n $pid ]]; then
+    stop_idle
+    log "login screen gone: hypridle stopped"
+  fi
+  sleep 3
+done

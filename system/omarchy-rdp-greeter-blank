@@ -109,16 +109,20 @@ while :; do
   fi
 
   if read -r uid user < <(greeter_session); then
+    gid=$(id -g "$user" 2>/dev/null) || continue
     runtime=/run/user/$uid
     # The login screen's Hyprland: its instance signature and Wayland socket.
-    inst=$(runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" hyprctl instances -j 2>/dev/null |
+    # Use setpriv instead of runuser to avoid opening a PAM/logind session every poll.
+    inst=$(setpriv --reuid="$uid" --regid="$gid" --init-groups -- \
+      env XDG_RUNTIME_DIR="$runtime" hyprctl instances -j 2>/dev/null |
       jq -r 'first(.[] | select(.wl_socket != null)) | "\(.instance) \(.wl_socket)"' 2>/dev/null)
     read -r new_sig wl <<<"$inst"
     if [[ -n ${new_sig:-} && -n ${wl:-} ]]; then
       if [[ $new_sig != "$sig" ]] || ! kill -0 "$pid" 2>/dev/null; then
         stop_idle
         chown "$user" "$MONITORS"
-        runuser -u "$user" -- env -i PATH=/usr/local/bin:/usr/bin XDG_RUNTIME_DIR="$runtime" \
+        setpriv --reuid="$uid" --regid="$gid" --init-groups -- \
+          env -i PATH=/usr/local/bin:/usr/bin XDG_RUNTIME_DIR="$runtime" \
           WAYLAND_DISPLAY="$wl" HYPRLAND_INSTANCE_SIGNATURE="$new_sig" \
           hypridle -c "$CONF" >/dev/null 2>&1 &
         pid=$! sig=$new_sig
